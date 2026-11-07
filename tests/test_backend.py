@@ -770,3 +770,26 @@ def test_reprice_costs_fixes_inflated_rows_idempotently(client):
         v = conn.execute("SELECT cost_usd FROM usage_ledger WHERE conversation_id='c' AND created_at=1").fetchone()[0]
         conn.close()
         assert abs(v - 0.00135) < 1e-9
+
+
+def test_reprice_bench_jobs_fixes_stored_cells_and_leaderboard(client):
+    # bench_jobs rows store per-cell costs inside result_json (computed at run time),
+    # so the SQL re-price can't reach them -> saved runs showed the old 1000x costs.
+    cell = {"key": "cohere/command-a-plus-05-2026", "provider": "cohere", "model": "command-a-plus-05-2026",
+            "status": "ok", "output": "x", "prompt_tokens": 1000, "completion_tokens": 1000,
+            "total_tokens": 2000, "cost_usd": 1350.0, "latency_ms": 5}
+    err_cell = {"key": "cohere/command-a-plus-05-2026", "provider": "cohere", "model": "command-a-plus-05-2026",
+                "status": "error", "error": "boom", "cost_usd": 1350.0}
+    view = {"id": "j1", "label": "", "suite_id": "soc", "status": "done",
+            "tasks": [{"id": 1}], "contenders": [], "cells": [cell, err_cell], "leaderboard": []}
+    conn = backend._db()
+    conn.execute("INSERT INTO bench_jobs (id,label,suite_id,status,total,judge,actor,created_at,finished_at,result_json) "
+                 "VALUES ('j1','','soc','done',2,NULL,'bench',1,1,?)", (json.dumps(view),))
+    conn.commit(); conn.close()
+    for _ in range(2):   # second pass proves idempotency (no rewrite, no drift)
+        backend._reprice_bench_jobs()
+        conn = backend._db()
+        v = json.loads(conn.execute("SELECT result_json FROM bench_jobs WHERE id='j1'").fetchone()[0])
+        conn.close()
+        assert abs(v["cells"][0]["cost_usd"] - 0.00135) < 1e-9
+        assert abs(v["leaderboard"][0]["cost_usd"] - 0.00135) < 1e-9

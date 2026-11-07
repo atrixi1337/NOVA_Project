@@ -3049,7 +3049,48 @@ def _reprice_costs() -> None:
         logger.exception("cost re-pricing skipped")
 
 
+def _reprice_bench_jobs() -> None:
+    """Saved bench jobs keep per-cell costs inside result_json (computed at run time),
+    which the SQL re-price above cannot reach. Recompute each cell's cost_usd from its
+    token counts and rebuild the leaderboard. Idempotent; rewrites only changed rows."""
+    try:
+        conn = _db()
+        rows = conn.execute("SELECT id, result_json FROM bench_jobs").fetchall()
+        for jid, blob in rows:
+            try:
+                view = json.loads(blob or "{}")
+            except Exception:  # noqa: BLE001 - a corrupt row must not stop the rest
+                continue
+            cells = view.get("cells") if isinstance(view, dict) else None
+            if not isinstance(cells, list):
+                continue
+            changed = False
+            for c in cells:
+                if not isinstance(c, dict):
+                    continue
+                if c.get("prompt_tokens") is None and c.get("completion_tokens") is None:
+                    continue   # error/timeout cells carry no tokens (and no cost)
+                price = MODEL_PRICE.get(f"{c.get('provider')}/{c.get('model')}")
+                if not price:
+                    continue   # unpriced models keep their stored value (as in the SQL pass)
+                pp, cp = price
+                new = round(pp * (c.get("prompt_tokens") or 0) / 1_000_000
+                            + cp * (c.get("completion_tokens") or 0) / 1_000_000, 8)
+                if c.get("cost_usd") != new:
+                    c["cost_usd"] = new
+                    changed = True
+            if changed:
+                view["leaderboard"] = bs.build_leaderboard(cells, len(view.get("tasks") or []))
+                conn.execute("UPDATE bench_jobs SET result_json = ? WHERE id = ?",
+                             (json.dumps(view), jid))
+        conn.commit()
+        conn.close()
+    except Exception:  # noqa: BLE001
+        logger.exception("bench job re-pricing skipped")
+
+
 _reprice_costs()
+_reprice_bench_jobs()
 
 
 def db_usage_summary(provider: Optional[str] = None, model: Optional[str] = None,
