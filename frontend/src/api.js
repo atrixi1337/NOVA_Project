@@ -85,11 +85,6 @@ export const api = {
     return jget(q.toString() ? '/api/usage?' + q.toString() : '/api/usage')
   },
 
-  // ollama
-  ollamaStatus: () => jget('/api/ollama/status'),
-  ollamaLoad: () => jpost('/api/ollama/load', {}),
-  ollamaUnload: () => jpost('/api/ollama/unload', {}),
-
   // chat
   chat: (payload, signal) => jpost('/api/chat', payload, signal ? { extra: { signal } } : {}),
 
@@ -142,7 +137,7 @@ export const api = {
     }
   },
 
-  // image generation (DALL·E via Azure Foundry)
+  // image generation (Cloudflare Workers AI)
   images: (payload) => jpost('/api/images', payload),
 
   // conversation history

@@ -7,18 +7,13 @@ const KEY_STORAGE = 'nova_api_keys'
 
 const PROVIDER_META = {
   nova:        { label: 'Amazon Nova',          key: 'NOVA_API_KEY',          placeholder: 'Amazon Nova API key' },
-  foundry:     { label: 'Azure AI Foundry',     key: 'FOUNDRY_API_KEY',       placeholder: 'Azure Foundry API key' },
-  gemini:      { label: 'Google Gemini',        key: 'GEMINI_API_KEY',        placeholder: 'Google Gemini API key' },
   cohere:      { label: 'Cohere',               key: 'COHERE_API_KEY',        placeholder: 'Cohere API key' },
-  ollama:      { label: 'Local Ollama',         key: null,                    placeholder: null, note: 'Local — no key needed' },
   openrouter:  { label: 'OpenRouter',           key: 'OPENROUTER_API_KEY',    placeholder: 'sk-or-…' },
-  hfrouter:    { label: 'HuggingFace Router',   key: 'HF_TOKEN',              placeholder: 'hf_…' },
   requesty:    { label: 'Requesty',             key: 'REQUESTY_API_KEY',      placeholder: 'rqsty-sk-…' },
   cloudflare:  { label: 'Cloudflare Workers AI', key: 'CLOUDFLARE_API_TOKEN', placeholder: 'Cloudflare API token' },
   mistral:     { label: 'Mistral AI',           key: 'MISTRAL_API_KEY',       placeholder: 'Mistral API key' },
   inception:   { label: 'Inception Labs', key: 'INCEPTION_API_KEY', placeholder: 'Inception API key' },
   upstage:     { label: 'Upstage AI',     key: 'UPSTAGE_API_KEY',   placeholder: 'Upstage API key' },
-  reka:        { label: 'Reka AI',        key: 'REKA_API_KEY',      placeholder: 'Reka API key' },
   nvidia:      { label: 'NVIDIA NIM',     key: 'NVIM_API_KEY',      placeholder: 'nvapi-…' },
   gmi:         { label: 'GMI Cloud',      key: 'GMI_API_KEY',       placeholder: 'GMI API key' },
   agnes:       { label: 'Agnes AI',        key: 'AGNES_API_KEY',     placeholder: 'Agnes API key' },
@@ -32,7 +27,7 @@ function saveKeys(keys) {
   localStorage.setItem(KEY_STORAGE, JSON.stringify(keys))
 }
 
-// Settings modal: provider/model selection, API keys, reasoning, agent mode, ollama.
+// Settings modal: provider/model selection, API keys, reasoning, agent mode.
 export default function SettingsModal({
   open, onClose,
   providers, defaultProvider, provider, model,
@@ -41,7 +36,6 @@ export default function SettingsModal({
   toolsPreset = 'research', setToolsPreset,
   requireApproval = false, setRequireApproval,
   compactLongContext = false, setCompactLongContext,
-  ollama, ollamaBusy, ollamaLoad, ollamaUnload,
   health,
   malayalamMode = false,
   setMalayalamMode,
@@ -155,7 +149,7 @@ export default function SettingsModal({
                 ))}
               </select>
               {malayalamMode && (
-                <p className="text-[11px] text-muted/60 mt-1">Locked to Gemini in Malayalam mode.</p>
+                <p className="text-[11px] text-muted/60 mt-1">Locked to Inception in Malayalam mode.</p>
               )}
             </div>
             <div>
@@ -173,7 +167,7 @@ export default function SettingsModal({
             </div>
             {cur.cloud && (
               <div className="text-[11px] text-muted/60">
-                Cloud provider (censored). Local Ollama is the only uncensored option.
+                Cloud provider — the provider's own safety filters apply.
               </div>
             )}
           </div>
@@ -273,7 +267,7 @@ export default function SettingsModal({
             </div>
           </div>
 
-          {/* ── Image Generation (Gemini → Cloudflare → Foundry, auto) ── */}
+          {/* ── Image Generation (Cloudflare Workers AI) ── */}
           <div className="space-y-3">
             <h4 className="text-[12px] font-semibold text-muted uppercase tracking-wider">Image Generation</h4>
             <div>
@@ -318,7 +312,7 @@ export default function SettingsModal({
           <div className="space-y-3">
             <h4 className="text-[12px] font-semibold text-muted uppercase tracking-wider">Language Mode</h4>
             <div className="flex items-center justify-between">
-              <span className="text-[13px] text-text">Malayalam mode (Gemini)</span>
+              <span className="text-[13px] text-text">Malayalam mode (Inception)</span>
               <label className="relative inline-flex h-5 w-9 items-center rounded-full transition-colors">
                 <input
                   type="checkbox"
@@ -332,7 +326,7 @@ export default function SettingsModal({
               </label>
             </div>
             <p className="text-[11px] text-muted/60">
-              Routes chats through Gemini and prompts it to reply only in Malayalam
+              Routes chats through Inception and prompts it to reply only in Malayalam
               (script or Manglish, e.g. "sugamano").
             </p>
           </div>
@@ -438,28 +432,6 @@ export default function SettingsModal({
               >Create persona</button>
             </div>
           </div>
-
-          {/* ── Ollama ── */}
-          {provider === 'ollama' && (
-            <div className="space-y-3">
-              <h4 className="text-[12px] font-semibold text-muted uppercase tracking-wider">Local Ollama</h4>
-              <div className="flex items-center gap-2.5">
-                <span className={`text-[13px] font-medium ${ollama.loaded ? 'text-ok' : 'text-muted'}`}>
-                  {ollama.loaded ? `● ${ollama.model || 'loaded'}` : '○ not loaded'}
-                </span>
-                <button
-                  onClick={ollamaLoad}
-                  disabled={ollamaBusy || ollama.loaded}
-                  className="text-[12px] px-3 py-1.5 rounded-lg border border-border bg-bg hover:border-accent2 disabled:opacity-40 transition-all"
-                >{ollamaBusy ? '...' : 'Load'}</button>
-                <button
-                  onClick={ollamaUnload}
-                  disabled={ollamaBusy || !ollama.loaded}
-                  className="text-[12px] px-3 py-1.5 rounded-lg border border-border bg-bg hover:border-err disabled:opacity-40 transition-all"
-                >Unload</button>
-              </div>
-            </div>
-          )}
 
           {/* ── API Keys ── */}
           <div className="space-y-3">

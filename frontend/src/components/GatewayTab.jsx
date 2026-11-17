@@ -127,7 +127,7 @@ export default function GatewayTab({ health }) {
   const curlSnippet = `curl ${origin}/v1/chat/completions \\
   -H "Authorization: Bearer sk-nova-…" \\
   -H "Content-Type: application/json" \\
-  -d '{"model": "gemini/gemini-3.6-flash", "messages": [{"role": "user", "content": "hi"}]}'`
+  -d '{"model": "inception/mercury-3", "messages": [{"role": "user", "content": "hi"}]}'`
 
   const opencodeSnippet = JSON.stringify({
     $schema: 'https://opencode.ai/config.json',
@@ -137,8 +137,8 @@ export default function GatewayTab({ health }) {
         name: 'Nova Gateway',
         options: { baseURL: `${origin}/v1`, apiKey: 'sk-nova-…' },
         models: {
-          'gemini/gemini-3.6-flash': { name: 'Gemini Flash (web-capable)' },
           'inception/mercury-3': { name: 'Mercury-3' },
+          'mistral/codestral-latest': { name: 'Codestral' },
         },
       },
     },

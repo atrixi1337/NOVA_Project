@@ -21,4 +21,9 @@ frontend/.vite/
 # never commit backups or .env variants
 *.bak
 .env.bak*
+.env.bak-preclean
 .nova_tokens
+
+# runtime logs + local agent scratch
+*.log
+.commandcode/

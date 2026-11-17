@@ -73,7 +73,7 @@
           div.innerHTML = dot(c)+'<div class="pname">'+p.label+'</div>';
           grid.appendChild(div);
         });
-        sum.textContent = 'status: '+d.status+' · '+configured+'/'+Object.keys(d.providers).length+' configured · gemini backup keys: '+d.gemini_keys;
+        sum.textContent = 'status: '+d.status+' · '+configured+'/'+Object.keys(d.providers).length+' configured';
       }catch(e){
         el('status').className=''; hdr.textContent='down'; grid.textContent=''; sum.textContent='error: '+e;
       }

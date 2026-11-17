@@ -127,8 +127,6 @@ export default function App() {
   // Web mode swaps the default to a function-calling model (Nova nova-2-lite-v1)
   // until the user explicitly picks a provider themselves.
   const [providerTouched, setProviderTouched] = useState(false)
-  const [ollama, setOllama] = useState({ loaded: false, model: '' })
-  const [ollamaBusy, setOllamaBusy] = useState(false)
 
   // ── chat state ──
   const [messages, setMessages] = useState([])
@@ -231,7 +229,6 @@ export default function App() {
 
   // ── data loading ──
   useEffect(() => { loadModels() }, [])
-  useEffect(() => { if (provider === 'ollama') loadOllama() }, [provider])
   // Follow new messages only while the user is already at the bottom; when
   // they've scrolled up to read, the jump-to-latest pill appears instead.
   useEffect(() => { if (atBottom) scrollToBottom() }, [messages, busy, atBottom])
@@ -340,8 +337,8 @@ export default function App() {
     try {
       const m = await api.models()
       setProviders(m.providers || {})
-      setDefaultProvider(m.default_provider || 'foundry')
-      setProvider((p) => m.providers[p] ? p : (m.default_provider || 'foundry'))
+      setDefaultProvider(m.default_provider || 'inception')
+      setProvider((p) => m.providers[p] ? p : (m.default_provider || 'inception'))
       try { setHealth(await api.health()) } catch {}
       loadConversations()
     } catch (e) {
@@ -363,16 +360,6 @@ export default function App() {
       setConversationsLoaded(true)
     }
   }
-
-  async function loadOllama() {
-    try {
-      const s = await api.ollamaStatus()
-      setOllama({ loaded: !!s.loaded, model: s.model })
-    } catch {}
-  }
-
-  const ollamaLoad = async () => { setOllamaBusy(true); try { await api.ollamaLoad(); await loadOllama() } finally { setOllamaBusy(false) } }
-  const ollamaUnload = async () => { setOllamaBusy(true); try { await api.ollamaUnload(); await loadOllama() } finally { setOllamaBusy(false) } }
 
   // ── conversation actions ──
   const startNewChat = useCallback(async () => {
@@ -581,7 +568,7 @@ export default function App() {
     // (search → answer). NovaSec upgrades the preset to Recon.
     const useAgent = agent || webSearch
     // Personas compose as a per-request system message (Malayalam takes
-    // precedence and routes to Gemini); the backend forwards them verbatim.
+    // precedence and routes to Inception); the backend forwards them verbatim.
     const payload = {
       // F8/F4: a custom persona's system prompt is prepended unless Malayalam /
       // NovaSec already own the system role (they take precedence).
@@ -656,7 +643,7 @@ export default function App() {
           onDone: (ev) => {
             clearStreamBuf()
             setLiveReasoning('')
-            // Empty post-tool replies (a Gemini quirk) shouldn't render as a
+            // Empty post-tool replies (a provider quirk) shouldn't render as a
             // silent bubble — nudge text pairs with the backend's retry.
             const finalContent = (ev.content || '').trim()
               ? ev.content
@@ -899,11 +886,11 @@ export default function App() {
   }, [diff])
 
   // ── provider/model label for header display ──
-  // Precedence: Malayalam mode routes through Gemini (multilingual, strong
+  // Precedence: Malayalam mode routes through Inception (multilingual, strong
   // Malayalam); Web mode swaps the default to a function-calling model
   // (Nova nova-2-lite-v1) until the user explicitly picks a provider.
   const activeProvider = malayalamMode
-    ? 'gemini'
+    ? 'inception'
     : (webSearch && !providerTouched ? 'nova' : provider)
   const activeModel = malayalamMode
     ? 'auto'
@@ -1181,7 +1168,7 @@ export default function App() {
                       <button
                         onClick={() => setMalayalamMode((m) => !m)}
                         aria-pressed={malayalamMode}
-                        title="Malayalam mode (routes via Gemini)"
+                        title="Malayalam mode (routes via Inception)"
                         className={`shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11.5px] transition-colors ${
                           malayalamMode ? 'bg-accent/20 text-accent2' : 'text-muted hover:text-text hover:bg-bg/40'
                         }`}
@@ -1376,10 +1363,6 @@ export default function App() {
         setRequireApproval={setRequireApproval}
         compactLongContext={compactLongContext}
         setCompactLongContext={setCompactLongContext}
-        ollama={ollama}
-        ollamaBusy={ollamaBusy}
-        ollamaLoad={ollamaLoad}
-        ollamaUnload={ollamaUnload}
         health={health}
         malayalamMode={malayalamMode}
         setMalayalamMode={setMalayalamMode}

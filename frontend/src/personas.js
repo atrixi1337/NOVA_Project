@@ -2,7 +2,7 @@
 // The backend forwards `role: system` messages verbatim and skips its own
 // default prompt when one is present, so personas are pure frontend composition.
 
-// Malayalam mode: route chats through the Gemini provider (multilingual, strong
+// Malayalam mode: route chats through the Inception provider (multilingual, strong
 // Malayalam) and prepend a system instruction so the model replies only in
 // Malayalam — either Malayalam script (e.g. "സുഖമാണോ") or Manglish / Latin-script
 // Malayalam (e.g. "sugamano"). The backend forwards system messages verbatim.
@@ -32,9 +32,7 @@ export const MALAYALAM_SYSTEM_PROMPT =
 // persona via a per-request system message. The backend forwards `role: system`
 // verbatim and skips its own default prompt when one is present, so this persona
 // is applied to whichever provider is selected. Cloud providers still apply their
-// own safety filters — for fully unrestricted content use Local Ollama on a host
-// with enough VRAM (not feasible on this phone). Scope is bounded to authorized
-// security research only.
+// own safety filters. Scope is bounded to authorized security research only.
 export const SECURITY_MODE_SYSTEM_PROMPT =
   'You are NovaSec, a cybersecurity-expert assistant in the Sallaapam lab chatbot. ' +
   'Help with threat modeling, vulnerability analysis & triage, penetration-testing ' +
@@ -54,7 +52,7 @@ export const SECURITY_MODE_SYSTEM_PROMPT =
   'their own safety filters, so some restricted content may be refused regardless.'
 
 // Compose the outgoing messages array for a mode: Malayalam takes precedence
-// (it also routes to the Gemini provider), then NovaSec.
+// (it also routes to the Inception provider), then NovaSec.
 export function composePersonaMessages(userMessages, { malayalamMode, securityMode }) {
   const out = []
   if (malayalamMode) {

@@ -1,6 +1,6 @@
 # Sallaapam / NOVA — multi-provider AI chat, arena & security lab (proof of concept)
 
-A single-file FastAPI backend that normalizes **17 AI providers** into one
+A single-file FastAPI backend that normalizes **12 AI providers** into one
 OpenAI-style interface, plus a polished Vite+React SPA — with streaming replies,
 a provider **Arena**, a sandboxed **agent** with web-research tools, image
 generation, a log/EVTX analyzer, lifetime token accounting, and shared-passphrase
@@ -35,7 +35,7 @@ columns with latency, token counts and a "⚡ first" badge. Ephemeral by design
 (nothing saved to history). Runs through the same streaming endpoint.
 
 **Personas** (applied in chat *and* Arena)
-- **Malayalam mode** — routes via Gemini and replies only in Malayalam/Manglish,
+- **Malayalam mode** — routes via Inception and replies only in Malayalam/Manglish,
   as a grumpy old Malayali uncle.
 - **NovaSec** — cybersecurity-expert persona (bounded to authorized security
   work) that also auto-selects the **Recon** agent-tool preset.
@@ -52,10 +52,8 @@ columns with latency, token counts and a "⚡ first" badge. Ephemeral by design
 | Research | Core + `web_search` (DuckDuckGo, no key), `web_fetch` |
 | Recon / NovaSec | Research + `http_headers` (passive security-header probe) |
 
-**Image generation** — `/api/images` auto-routes through the first configured
-provider: **Gemini** (`gemini-2.5-flash-image`, key failover) → **Cloudflare
-Workers AI** (`flux-1-schnell`) → legacy Azure Foundry DALL·E. Placeholder
-credentials are detected and skipped honestly.
+**Image generation** — `/api/images` uses **Cloudflare Workers AI**
+(`flux-1-schnell`). Placeholder credentials are detected and skipped honestly.
 
 **Log analyzer** — upload `.log/.txt/.csv/.json/.evtx` (Windows Event Logs are
 converted server-side), Security or General mode, objective pre-stats computed
@@ -69,7 +67,7 @@ OpenAI-compatible agent (OpenCode, Aider, LangChain, curl…) then points at
 - `GET /v1/models` — every provider's models as `provider/model` ids
 - `POST /v1/chat/completions` — non-streaming **and** SSE streaming, with
   `temperature`/`max_tokens`/`top_p` passthrough
-- model format `provider/model` (e.g. `gemini/gemini-3.6-flash`; bare names
+- model format `provider/model` (e.g. `inception/mercury-3`; bare names
   resolve on the default provider)
 - every call metered into the usage ledger as actor `gw:<key-name>` — per-key
   tokens/calls appear right in the Gateway tab, and the Usage tab's by-person
@@ -100,17 +98,15 @@ standalone `/usage` page. Latency-friendly: `/api/usage` accepts
   cap** (`NOVA_DAILY_TOKEN_CAP`, 0 = off) so one tester's runaway loop can't
   burn the keys.
 
-## Providers (17)
+## Providers (12)
 
 | id | label | notes |
 |---|---|---|
-| `foundry` | Azure AI Foundry | gpt-5-mini / gpt-4o family, `api-key` header |
-| `gemini` | Google Gemini | OpenAI-compat route, **backup-key failover**, image gen |
 | `nova` | Amazon Nova | nova-2/lite/pro/micro |
 | `cohere` | Cohere | native v2 API, normalized to OpenAI shape |
-| `ollama` | Local Ollama | uncensored, VRAM idle-unload watchdog (not viable on the phone) |
-| `openrouter` / `hfrouter` / `requesty` / `cloudflare` / `mistral` | free cloud tiers | censored |
-| `gmi` / `inception` / `upstage` / `reka` / `nvidia` / `agnes` / `ifm` | GPU-cloud & specialty | IFM K2 gets 180 s reasoning timeouts + thinking-trace replay |
+| `requesty` / `cloudflare` / `mistral` | free cloud tiers | cloud safety filters apply |
+| `inception` | Inception Labs | default provider; also serves Malayalam mode |
+| `gmi` / `upstage` / `nvidia` / `agnes` / `ifm` / `infron` | GPU-cloud & specialty | IFM K2 gets 180 s reasoning timeouts + thinking-trace replay |
 
 Every provider is OpenAI-compatible except Cohere (special-cased). Add one by
 appending to `PROVIDERS` in `backend.py` — defaults are overridable via
@@ -189,9 +185,8 @@ NOVA_AUTH_PASSPHRASE=owner:pass1,alex:pass2     # or one bare passphrase
 NOVA_AUTH_SECRET=<random string>                # signs the session cookie
 
 # providers: <ID>_API_KEY / _BASE_URL / _MODEL / _MODELS  (see .env.example)
-GEMINI_API_KEY=...                    # + GEMINI_API_KEY_BACKUP for failover
 CLOUDFLARE_ACCOUNT_ID=...             # real values unlock flux image gen
-NOVA_IMAGE_MODEL=gemini-2.5-flash-image
+CLOUDFLARE_API_TOKEN=...
 
 # web search (🌐 toggle) + gateway
 YOU_API_KEY=...                       # you.com search API (else DuckDuckGo)
@@ -215,13 +210,12 @@ plain `uvicorn` (see `requirements.phone.txt`).
 | `GET /api/health` | liveness + provider config (public) |
 | `GET /api/models` | provider registry + model lists |
 | `GET /api/usage` | lifetime ledger aggregates (`?provider=&days=&recent=1`) |
-| `POST /api/images` | text→image (gemini → cloudflare → foundry) |
+| `POST /api/images` | text→image (cloudflare) |
 | `POST /api/analyze` | log/EVTX analysis (multipart) |
 | `GET/POST/PUT/DELETE /api/conversations…` | history CRUD + clear; `GET …/{cid}?last=N` paginates the most recent N messages (adds `total_messages`/`has_more` — the mobile-app-friendly shape) |
 | `POST/GET/DELETE /api/gateway/keys…` | mint / list / revoke inference-gateway API keys (owner) |
 | `GET /v1/models` | OpenAI-format model list (gateway key auth) |
 | `POST /v1/chat/completions` | OpenAI-compatible completions, streaming + non-streaming (gateway key auth) |
-| `GET/POST /api/ollama/*` | local Ollama status/load/unload |
 | `/`, `/usage`, `/mobile` | SPA, standalone dashboard, phone status page |
 
 ## Notes & scope
@@ -229,12 +223,11 @@ plain `uvicorn` (see `requirements.phone.txt`).
 * **Proof of concept** for a personal lab. One shared passphrase — not multi-user
   account management. Rotate `NOVA_AUTH_PASSPHRASE` to revoke access.
 * Cloud providers apply their own safety filters regardless of system prompts;
-  NovaSec is a bounded expert persona, not an uncensor. Only local Ollama is
-  uncensored, and it needs more RAM than a phone can give.
+  NovaSec is a bounded expert persona, not an uncensor.
 * `read_file` is confined to `NOVA_SANDBOX` via real path containment;
   `calculate` is an AST allow-list (no code execution); web tools are
   read-only http(s) with short timeouts.
-* Phone deployment realities: ~8 GB RAM, no local LLMs; `termux-wake-lock` on;
+* Phone deployment realities: ~8 GB RAM; `termux-wake-lock` on;
   named tunnel preferred over quick tunnels (stable URL); don't restart the
   tunnel casually — quick tunnels rotate URLs.
 * Disaster recovery: see `README_RESTORE.md` (SSD backup → same phone, fresh

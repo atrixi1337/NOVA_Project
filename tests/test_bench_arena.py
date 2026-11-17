@@ -101,10 +101,10 @@ def test_leaderboard_ranks_and_penalises_errors():
 
 
 def test_suggest_judges_prefers_strong_models_among_configured():
-    models = {"nvidia": ["nvidia/nemotron-3-ultra-550b-a55b", "x/small"], "inception": ["mercury-3"], "foundry": ["gpt-5-mini", "gpt-5"]}
+    models = {"nvidia": ["nvidia/nemotron-3-ultra-550b-a55b", "x/small"], "inception": ["mercury-3"], "gmi": ["minimax-m2"]}
     out = bs.suggest_judges(models, {"nvidia", "inception"})
     assert out[0]["model"] == "nvidia/nemotron-3-ultra-550b-a55b"
-    assert all(o["provider"] in ("nvidia", "inception") for o in out)   # unconfigured foundry never suggested
+    assert all(o["provider"] in ("nvidia", "inception") for o in out)   # unconfigured gmi never suggested
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +162,7 @@ def test_job_runs_many_contenders_with_judge(client, keyed, monkeypatch):
 
     # 6 contenders across 3 providers incl. two models on one provider (the >4 requirement)
     _install_fake(monkeypatch, behave)
-    body = {"suite_id": "general", "judge": {"provider": "gemini", "model": "judge-1"},
+    body = {"suite_id": "general", "judge": {"provider": "agnes", "model": "judge-1"},
             "contenders": [{"provider": "inception", "model": "m1"}, {"provider": "inception", "model": "m2"},
                            {"provider": "nvidia", "model": "a/b"}, {"provider": "nvidia", "model": "c/d"},
                            {"provider": "upstage", "model": "m5"}, {"provider": "mistral", "model": "m6"},
@@ -189,7 +189,7 @@ def test_judge_failure_falls_back_to_checks_and_error_cells_score_zero(client, k
         return _resp("OK")
     _install_fake(monkeypatch, behave)
     r = client.post("/api/bench/jobs", json={
-        "suite_id": "general", "judge": {"provider": "gemini", "model": "j"},
+        "suite_id": "general", "judge": {"provider": "agnes", "model": "j"},
         "contenders": [{"provider": "inception", "model": "fine"}, {"provider": "inception", "model": "boom"}]})
     v = _wait(client, r.json()["job_id"])
     fine = [c for c in v["cells"] if c["model"] == "fine"]
@@ -249,7 +249,7 @@ def test_unconfigured_providers_are_skipped_with_warning(client, monkeypatch):
         return _resp("OK")
     _install_fake(monkeypatch, behave)
     r = client.post("/api/bench/jobs", json={"suite_id": "general", "contenders": [
-        {"provider": "inception", "model": "m"}, {"provider": "gemini", "model": "g"}]})
+        {"provider": "inception", "model": "m"}, {"provider": "gmi", "model": "g"}]})
     assert r.status_code == 200 and r.json()["contenders"] == 1
     assert any("no API key" in w for w in r.json()["warnings"])
 
@@ -300,7 +300,7 @@ def test_custom_suite(client, keyed, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_sanity_reports_ok_empty_error_and_missing_models(client, monkeypatch):
-    monkeypatch.setattr(backend, "_provider_key", lambda p: "k" if p in ("inception", "upstage", "gemini") else "")
+    monkeypatch.setattr(backend, "_provider_key", lambda p: "k" if p in ("inception", "upstage", "agnes") else "")
 
     async def fake(messages, model, api_key, provider="nova", tools=None, reasoning_effort=None, extra_params=None):
         if provider == "inception":
@@ -325,7 +325,7 @@ def test_sanity_reports_ok_empty_error_and_missing_models(client, monkeypatch):
     assert v["status"] == "done"
     assert p["inception"]["models"][0]["status"] == "ok" and p["inception"]["catalog"]["missing"] == ["gone-model"]
     assert p["upstage"]["models"][0]["status"] == "empty"
-    assert p["gemini"]["models"][0]["status"] == "error" and "not found" in p["gemini"]["models"][0]["note"]
+    assert p["agnes"]["models"][0]["status"] == "error" and "not found" in p["agnes"]["models"][0]["note"]
     assert p["cohere"]["state"] == "no-key"
 
 

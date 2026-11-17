@@ -718,9 +718,9 @@ def build_leaderboard(cells: List[Dict[str, Any]], n_tasks: int) -> List[Dict[st
 
 # Preference order when suggesting a judge: strongest-first model-id patterns.
 JUDGE_PREFERENCE: List[Tuple[str, str]] = [
-    ("foundry", r"gpt-5(?!.*mini)"), ("gemini", r"pro"), ("nvidia", r"nemotron-3-ultra|nemotron-ultra-253b"),
-    ("nvidia", r"mistral-large-4|deepseek-v4"), ("cohere", r"command-a"), ("mistral", r"large"),
-    ("agnes", r"pro"), ("ifm", r"K2"), ("foundry", r"gpt-4o$|gpt-5"), ("nvidia", r"nemotron-3-super|kimi|glm|minimax"),
+    ("nvidia", r"nemotron-3-ultra|nemotron-ultra-253b"),
+    ("nvidia", r"deepseek-v4"), ("cohere", r"command-a"), ("mistral", r"large"),
+    ("agnes", r"pro"), ("ifm", r"K2"), ("nvidia", r"nemotron-3-super|kimi|glm|minimax"),
     ("gmi", r"M3"), ("inception", r"mercury-3"), ("upstage", r"solar-pro"),
 ]
 

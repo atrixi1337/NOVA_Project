@@ -198,8 +198,8 @@ def test_forked_messages_are_searchable(client):
 # ---------------------------------------------------------------------------
 
 def test_failover_falls_back_on_429(client, monkeypatch):
-    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["gemini"])
-    monkeypatch.setattr(backend, "_provider_key", lambda p: {"inception": "k1", "gemini": "k2"}.get(p, ""))
+    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["upstage"])
+    monkeypatch.setattr(backend, "_provider_key", lambda p: {"inception": "k1", "upstage": "k2"}.get(p, ""))
 
     seen = []
 
@@ -208,22 +208,22 @@ def test_failover_falls_back_on_429(client, monkeypatch):
         seen.append(provider)
         if provider == "inception":
             raise HTTPException(status_code=429, detail="rate limited")
-        return {"choices": [{"message": {"role": "assistant", "content": "served by gemini"}}],
+        return {"choices": [{"message": {"role": "assistant", "content": "served by upstage"}}],
                 "usage": {"total_tokens": 5}}
 
     monkeypatch.setattr(backend, "call_llm", flaky)
     data, served = run(
         backend.call_llm_failover([{"role": "user", "content": "hi"}], "m", "k1", "inception")
     )
-    assert served == "gemini"
-    assert data["choices"][0]["message"]["content"] == "served by gemini"
-    assert seen == ["inception", "gemini"]
+    assert served == "upstage"
+    assert data["choices"][0]["message"]["content"] == "served by upstage"
+    assert seen == ["inception", "upstage"]
 
 
 def test_failover_does_not_happen_on_client_errors(client, monkeypatch):
     """A 401 means the key is wrong. Retrying elsewhere hides the real problem
     and burns the fallback provider's quota."""
-    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["gemini"])
+    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["upstage"])
     monkeypatch.setattr(backend, "_provider_key", lambda p: "k")
 
     seen = []
@@ -241,7 +241,7 @@ def test_failover_does_not_happen_on_client_errors(client, monkeypatch):
 
 
 def test_failover_skips_alternates_without_keys(client, monkeypatch):
-    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["gemini", "mistral"])
+    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["upstage", "mistral"])
     monkeypatch.setattr(backend, "_provider_key", lambda p: "k" if p == "inception" else "")
 
     async def boom(messages, model, api_key, provider="nova", tools=None,
@@ -256,9 +256,8 @@ def test_failover_skips_alternates_without_keys(client, monkeypatch):
 def test_failover_reports_the_provider_that_answered(client, monkeypatch):
     """The response must name the provider that actually served the turn, and
     usage must be attributed to it — otherwise the ledger lies."""
-    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["gemini"])
+    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["upstage"])
     monkeypatch.setattr(backend, "_provider_key", lambda p: "k")
-    monkeypatch.setattr(backend, "GEMINI_API_KEYS", ["k"])
     monkeypatch.setattr(backend, "_resolve_model", lambda p, m="": m or f"{p}-model")
 
     async def primary_down(messages, model, api_key, provider="nova", tools=None,
@@ -274,10 +273,10 @@ def test_failover_reports_the_provider_that_answered(client, monkeypatch):
         "messages": [{"role": "user", "content": "hi"}], "conversation_id": cid,
     })
     assert r.status_code == 200
-    assert r.json()["provider"] == "gemini"
+    assert r.json()["provider"] == "upstage"
     assert r.json()["content"] == "hello from backup"
     saved = client.get(f"/api/conversations/{cid}").json()["messages"]
-    assert saved[-1]["provider"] == "gemini", "ledger must attribute usage to the serving provider"
+    assert saved[-1]["provider"] == "upstage", "ledger must attribute usage to the serving provider"
 
 
 def test_failover_is_off_by_default(client, monkeypatch):
@@ -299,9 +298,8 @@ def test_failover_is_off_by_default(client, monkeypatch):
 
 
 def test_gateway_reports_the_serving_provider(client, monkeypatch):
-    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["gemini"])
+    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["upstage"])
     monkeypatch.setattr(backend, "_provider_key", lambda p: "k")
-    monkeypatch.setattr(backend, "GEMINI_API_KEYS", ["k"])
     monkeypatch.setattr(backend, "_resolve_model", lambda p, m="": m or "m")
 
     async def primary_down(messages, model, api_key, provider="nova", tools=None,
@@ -316,7 +314,7 @@ def test_gateway_reports_the_serving_provider(client, monkeypatch):
     r = client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {key}"},
                     json={"model": "inception/m", "messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 200
-    assert r.json()["nova_served_by"] == "gemini"
+    assert r.json()["nova_served_by"] == "upstage"
     assert r.json()["model"] == "inception/m", "requested id must stay stable for clients"
 
 
@@ -355,36 +353,35 @@ def test_bench_isolates_a_failing_provider(client, monkeypatch):
 
     async def mixed(messages, model, api_key, provider="nova", tools=None,
                     reasoning_effort=None, extra_params=None):
-        if provider == "gemini":
-            raise HTTPException(status_code=500, detail="gemini is down")
+        if provider == "upstage":
+            raise HTTPException(status_code=500, detail="upstage is down")
         return {"choices": [{"message": {"role": "assistant", "content": "fine"}}],
                 "usage": {"total_tokens": 3}}
 
     monkeypatch.setattr(backend, "call_llm", mixed)
     body = client.post("/api/bench/run", json={
-        "suite": ["hi"], "providers": ["inception", "gemini"],
+        "suite": ["hi"], "providers": ["inception", "upstage"],
     }).json()
     assert body["summary"]["ok"] == 1 and body["summary"]["failed"] == 1
     statuses = {c["provider"]: c["status"] for c in body["results"]}
-    assert statuses == {"inception": "ok", "gemini": "error"}
+    assert statuses == {"inception": "ok", "upstage": "error"}
 
 
 def test_bench_does_not_silently_fail_over(client, monkeypatch):
     """A benchmark measuring provider X must not be answered by provider Y."""
-    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["gemini"])
+    monkeypatch.setattr(backend, "NOVA_FAILOVER", ["upstage"])
     monkeypatch.setattr(backend, "_provider_key", lambda p: "k")
-    monkeypatch.setattr(backend, "GEMINI_API_KEYS", ["k"])
 
     seen = []
 
-    async def only_gemini(messages, model, api_key, provider="nova", tools=None,
-                          reasoning_effort=None, extra_params=None):
+    async def only_upstage(messages, model, api_key, provider="nova", tools=None,
+                           reasoning_effort=None, extra_params=None):
         seen.append(provider)
         if provider == "inception":
             raise HTTPException(status_code=500, detail="down")
         return {"choices": [{"message": {"role": "assistant", "content": "x"}}], "usage": {}}
 
-    monkeypatch.setattr(backend, "call_llm", only_gemini)
+    monkeypatch.setattr(backend, "call_llm", only_upstage)
     body = client.post("/api/bench/run", json={
         "suite": ["hi"], "providers": ["inception"],
     }).json()

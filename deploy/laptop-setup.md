@@ -112,9 +112,9 @@ systemctl enable --now cloudflared
 ## 4. Verification
 
 ```bash
-curl -s https://app.example.com/api/health     # 14 providers, reka configured
+curl -s https://app.example.com/api/health     # 12 providers, configured flags
 curl -s https://app.example.com/               # the Sallaapam UI (orange logo)
-# image input (pick Gemini or Nova in the provider dropdown, attach an image, chat)
+# image input (pick any provider in the dropdown, attach an image, chat)
 # image gen (Settings modal → "Image Generation" → prompt → Generate)
 ```
 

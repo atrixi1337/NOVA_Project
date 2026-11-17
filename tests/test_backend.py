@@ -202,14 +202,14 @@ def test_call_llm_retries_without_tools_on_tool_400(monkeypatch):
 
     resp = asyncio.run(backend.call_llm(
         [{"role": "user", "content": "search something"}],
-        "test-model", "k", "gemini", backend.TOOLS, None,
+        "test-model", "k", "upstage", backend.TOOLS, None,
     ))
     assert resp["choices"][0]["message"]["content"] == "answered without tools"
     assert seen == [True, False]  # first with tools, then without
 
 
 def test_empty_reply_after_tools_triggers_nudge(monkeypatch, client):
-    """Gemini quirk: empty message right after tool results must trigger one
+    """Provider quirk: empty message right after tool results must trigger one
     nudge pass so the user gets the actual answer, not a blank bubble."""
     seq = [
         # round 1: model calls get_time
@@ -269,7 +269,7 @@ def test_gateway_key_crud_and_model_list(client):
     ids = [m["id"] for m in models["data"]]
     assert "inception/mercury-3" in ids
     assert "inception/auto" in ids
-    assert "gemini/gemini-3.6-flash" in ids
+    assert "upstage/solar-pro4" in ids
 
 
 def test_gateway_completion_records_usage_per_key(fake_provider, client):
@@ -295,7 +295,7 @@ def test_gateway_model_routing(fake_provider, client):
     raw = _mint_key(client)
     r = client.post("/v1/chat/completions",
         headers={"Authorization": f"Bearer {raw}"},
-        json={"model": "gemini/gemini-3.6-flash",
+        json={"model": "upstage/solar-pro4",
               "messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 200
     # the fake captured the routed provider
@@ -386,7 +386,7 @@ def test_conversation_crud(fake_provider, client):
 
 def test_cost_usd_pricing():
     assert backend._cost_usd("nova", "nova-2-lite-v1", {"prompt_tokens": 100, "completion_tokens": 50}) == 0.000018
-    assert backend._cost_usd("ollama", "dolphin3.0:8b", {"prompt_tokens": 100, "completion_tokens": 50}) is None
+    assert backend._cost_usd("mistral", "mistral-small-latest", {"prompt_tokens": 100, "completion_tokens": 50}) is None
     assert backend._cost_usd("nova", "nova-2-lite-v1", None) is None
 
 
@@ -606,7 +606,7 @@ def test_gateway_key_scopes_and_quota(fake_provider, client):
     assert sk["scope"] == "inception" and sk["daily_quota_tokens"] == 1000 and sk["rate_limit_per_min"] == 2
 
     h = {"Authorization": f"Bearer {raw}"}
-    b = {"model": "gemini/gemini-3.6-flash", "messages": [{"role": "user", "content": "hi"}]}
+    b = {"model": "upstage/solar-pro4", "messages": [{"role": "user", "content": "hi"}]}
     assert client.post("/v1/chat/completions", headers=h, json=b).status_code == 403  # out of scope
 
     ok = client.post("/v1/chat/completions", headers=h, json={

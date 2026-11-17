@@ -2,12 +2,18 @@
 
 *One document, everything. Updated for HEAD `d5d8325` (master) / phone `fa1d39f`.*
 
+> **Latest session handover: [`HANDOVER_2026-11-17.md`](./HANDOVER_2026-11-17.md).**
+> Read it first — it covers the removal of five providers (`foundry`, `gemini`,
+> `reka`, `hfrouter`, `ollama`), the current live state, uncommitted-work /
+> git-drift warnings, and the open Cloudflare image-gen item. This document
+> remains the architecture reference (§1–§11) plus dated history (§16–§17).
+
 ---
 
 ## 1. What this is
 
 **Sallaapam / NOVA** — a personal-lab "security + AI" proof-of-concept. One FastAPI
-single-file backend (`backend.py`, ~3100 lines) that normalizes **17 AI providers**
+single-file backend (`backend.py`, ~5070 lines) that normalizes **12 AI providers**
 behind an OpenAI-compatible shape, plus a Vite+React PWA frontend (`frontend/`) that
 FastAPI serves from a built `static/` directory.
 
@@ -48,7 +54,6 @@ NOVA_Project/
 │   ├── devbox-backup.sh       # pulls a dated backup into ~/NOVA_Project_backups/ (14-day prune)
 │   ├── cloudflared-config.yml.tmpl, loca-tunnel.sh, alicloud-deploy.sh, laptop-setup.md
 │   └── telegram-bot/          # (optional) TG <-> gateway relay
-├── start-ollama.sh            # local Ollama server launcher
 ├── nova-poc.service           # example systemd unit
 ├── tests/
 │   ├── conftest.py            # pytest fixtures (fakes providers so tests are offline)
@@ -134,7 +139,7 @@ FastAPI, single file. Key sections (current line refs):
 
 | Lines | Area |
 |---|---|
-| ~100–500 | env loading, global config, `PROVIDERS` dict (17 providers) |
+| ~100–400 | env loading, global config, `PROVIDERS` dict (12 providers) |
 | ~524 | `TOOLS:` agent-tool list (see §6) |
 | ~1054 | `ChatRequest` Pydantic model |
 | ~1084 | `AUTH_TOKENS` dict (runtime: parsed from `NOVA_AUTH_PASSPHRASE`) |
@@ -145,7 +150,7 @@ FastAPI, single file. Key sections (current line refs):
 | ~1396–1470 | `GET /v1/models` + `POST /v1/chat/completions` (OpenAI-compat gateway) |
 | ~1794 | `GET /api/models` (provider registry + model lists) |
 | ~1807 | `GET /api/health` → `actor` + `is_admin` + per-provider `configured` |
-| ~1948–1990 | `/api/host`, `/api/ollama/status|load|unload` |
+| ~1900–1970 | `/api/host`, `_provider_key`, `_resolve_model` |
 | ~2048–2445 | SQLite: `_db()`, `db_create/ get/ update/ delete conversation`, `db_save_message`, `db_drop_last_turn` (schema §7) |
 | ~2445–2630 | usage ledger: `db_record_usage`, `db_usage_summary`, `db_usage_recent` |
 | ~2621–2730 | conversation CRUD routes |
@@ -219,7 +224,7 @@ personas(id PK, name, system_prompt, provider, model, tools_preset, created_at)
 | `GET /api/health` | **public** (actor attached if token present) | liveness + provider `configured` flags + `actor`/`is_admin` |
 | `GET /api/models` | none | provider registry + model lists (for UI) |
 | `GET /api/usage` | passphrase | lifetime ledger aggregates `?provider=&days=&recent=1` (by person incl. `gw:<key>`) |
-| `POST /api/images` | passphrase | text→image: gemini → cloudflare → foundry |
+| `POST /api/images` | passphrase | text→image: cloudflare |
 | `POST /api/analyze` | passphrase | log/EVTX analyzer (multipart) |
 | `POST /api/attach` | passphrase | doc→context block (txt/pdf/csv/json/log/md) |
 | `GET/POST/PUT/DELETE /api/conversations…` | passphrase (owner for some) | history CRUD + clear; `?last=N` pagination |
@@ -227,36 +232,34 @@ personas(id PK, name, system_prompt, provider, model, tools_preset, created_at)
 | `POST/GET/DELETE /api/gateway/keys…` | **owner** | mint (show raw `sk-nova-…` once, then hash) / list / revoke |
 | `GET /v1/models` | gateway key | OpenAI-format `provider/model` ids |
 | `POST /v1/chat/completions` | gateway key | OpenAI completions (stream + non-stream), temp/max_tokens/top_p passthrough; rate limit per key |
-| `/api/ollama/status|load|unload` | passphrase (owner) | local Ollama control |
 | `/`, `/mobile`, `/usage` | none | SPA / phone status / standalone dashboard |
 
 Provider resolution (`_prepare_chat`, line ~2825): `provider = req.provider if req.provider in PROVIDERS else DEFAULT_PROVIDER`. **Unknown/bare provider ids fall back to `DEFAULT_PROVIDER`** (=`inception` on the phone). Model: `_resolve_model` uses the provider's `default_model` when `model` is empty/`auto`/`default`.
 
 ---
 
-## 9. Providers (17) — exact id spelling
+## 9. Providers (12) — exact id spelling
+
+Removed 2026-11-17 (keys dead or accounts unusable): `foundry`, `gemini`, `reka`,
+`hfrouter`, `ollama`. Their env vars and code paths are gone; `gmi` remains
+registered but has no key.
 
 | id | label | key env var | notes |
 |---|---|---|---|
-| `foundry` | Azure AI Foundry | `FOUNDRY_API_KEY` | gpt-5-mini/gpt-4o, `api-key` header |
-| `gemini` | Google Gemini | `GEMINI_API_KEY` (+`_BACKUP`) | OpenAI route, backup-key failover, image gen |
 | `nova` | Amazon Nova | `NOVA_API_KEY` | nova-2/lite/pro/micro |
-| `inception` | Inception Labs | `INCEPTION_API_KEY` | `mercury-3` (phone default) |
+| `inception` | Inception Labs | `INCEPTION_API_KEY` | `mercury-3` (default; Malayalam mode) |
 | `infron` | **Infron (ONE router)** | **`INFRON_API_KEY`** | qwen/qwen3.8-27b:free — id is **`infron`** not `infrar` |
 | `cohere` | Cohere | `COHERE_API_KEY` | native v2, normalized |
-| `ollama` | Local Ollama | `OLLAMA_API_KEY` | uncensored local; idle-unload watchdog; not viable on phone |
-| `hfrouter` | HuggingFace Router | `HF_TOKEN` | cloud, censored |
 | `requesty` | Requesty | `REQUESTY_API_KEY` | cloud, censored |
-| `cloudflare` | Cloudflare Workers AI | `CLOUDFLARE_API_TOKEN` | 10k neurons/day, image gen fallback |
+| `cloudflare` | Cloudflare Workers AI | `CLOUDFLARE_API_TOKEN` | 10k neurons/day; the only image-gen provider |
 | `mistral` | Mistral AI | `MISTRAL_API_KEY` | free tier |
-| `gmi` | GMI Cloud | `GMI_API_KEY` | MiniMax M-series |
+| `gmi` | GMI Cloud | `GMI_API_KEY` | MiniMax M-series (no key configured) |
 | `upstage` | Upstage AI | `UPSTAGE_API_KEY` | reasoning effort support |
-| `reka` | Reka AI | `REKA_API_KEY` | X-Api-Key header |
 | `nvidia` | NVIDIA NIM | `NVIM_API_KEY` | vision-capable, `nvapi-` |
 | `agnes` | Agnes AI | `AGNES_API_KEY` | Bearer auth |
 | `ifm` | IFM AI K2 Horizon | `IFM_API_KEY` | 180s reasoning timeouts + thinking-trace replay |
 
-OpenRouter is currently commented out in `PROVIDERS` (env vars/ branch kept). New providers: append a `PROVIDERS` entry + a `_provider_key` branch; env overrides are `<ID>_API_KEY/_BASE_URL/_MODEL/_MODELS`. The uncensored system prompt is applied only to `("ollama", "infron")` (line ~2841).
+OpenRouter is currently commented out in `PROVIDERS` (env vars/ branch kept). New providers: append a `PROVIDERS` entry + a `_provider_key` branch; env overrides are `<ID>_API_KEY/_BASE_URL/_MODEL/_MODELS`. The uncensored system prompt is applied only to `infron`.
 
 ---
 
@@ -290,7 +293,7 @@ YOU_API_KEY=…                    # web search (else DuckDuckGo)
 - **Owner token (admin):** any passphrase entry named `owner`, *or* the single bare passphrase `NOVA_AUTH_PASSPHRASE` (actor=`owner`). → `is_admin=True`.
 - **General token:** any other named entry (e.g. `alice:<tok>`). → `is_admin=False`.
 - **General tokens can:** chat (new or existing convos), mint their own usage rows, use `/v1/*` gateway if given a minted key. **Cannot:** list all conversations or list/revoke gateway keys (403).
-- **Owner can:** everything (history list, mint/revoke keys, restart, ollama control if wired).
+- **Owner can:** everything (history list, mint/revoke keys, restart).
 - **Frontend gating:** `App.jsx` reads `is_admin` from `/api/health`; `GatewayTab` hides mint/revoke/keys for non-admins; `Sidebar` shows "History is admin-only" on 403; `api.js` distinguishes 403/401 via `err.status`.
 
 Token transport: `X-Nova-Token` header or the 30-day cookie (from `/api/auth/login`) for `/api/*` actors. **`Authorization: Bearer <sk-nova-*>` is used only for the `/v1/*` inference gateway** (minted keys), not for `/api/*` (the pentester confirmed Bearer on `/api/*` still 401s — it's `X-Nova-Token`/cookie there). Browsers hit the lock screen once → 30-day HttpOnly cookie; `X-Nova-Token` is the scriptable path. Rotate `NOVA_AUTH_PASSPHRASE` to revoke all devices (cookie + key cache).
@@ -336,7 +339,7 @@ cd ~/NOVA_Project/frontend && npx vite build   # -> ../static  (no server restar
 
 ## 13. Operations / smoke checks
 
-- **Tests (offline, no network):** `cd /home/dev/PROJECT/NOVA_Project && python3 -m pytest tests/ -q` → **118 passed** (53 test functions, parametrized; 46 backend + 7 ssrf). Providers are faked in `conftest.py`.
+- **Tests (offline, no network):** `cd /home/dev/PROJECT/NOVA_Project && python3 -m pytest tests/ -q` → **145 passed**. Providers are faked in `conftest.py`.
 - **Lint/import sanity:** `python3 -c "import backend"` must succeed (no `AttributeError: … has no attribute '_is_admin'` etc.) before restarting.
 - **Live health (public, no token):** `curl -s https://nova.terminalflaw.xyz/api/health` → 200, `providers.<p>.configured`.
 - **Admin path:** with `X-Nova-Token: <ADMIN>` → `/api/health` `is_admin:true`, `GET /api/conversations` 200, `GET /api/gateway/keys` 200, `POST /api/chat` (provider `infron`, model `qwen/qwen3.8-27b:free`) → 200 `"Infron connection successful."`.
@@ -376,7 +379,7 @@ fa1d39f feat(auth/upload): combine upload button; admin-only key+history gating;
 
 - **POC for a personal lab.** One shared passphrase — not multi-user account management. Rotate `NOVA_AUTH_PASSPHRASE` to revoke access.
 - **Admin ≠ fine-grained RBAC.** "Owner" = full admin; there's no per-user roles beyond that. Per-user conversation ownership (general users see only their own chats instead of a blanket 403 on `/api/conversations`) is **out of scope** — would need an `actor` column on `conversations` + a schema migration.
-- Cloud providers apply their own safety filters regardless of system prompts. NovaSec (and the uncensored prompt) are bounded expert personas, not an uncensor. Only local Ollama is truly uncensored and needs more RAM than a phone can give.
+- Cloud providers apply their own safety filters regardless of system prompts. NovaSec (and the uncensored prompt) are bounded expert personas, not an uncensor.
 - **Infron id is `infron`** (i-n-f-r-o-n). Older scratch notes/logs may show `infrar` (a typo) — those are stale; the code is `infron` and the live path is verified with `infron`. Unknown provider ids silently fall back to `DEFAULT_PROVIDER` (so a stray `infrar` still routes today, but is not the registered id).
 - `read_file` is confined to `NOVA_SANDBOX` (realpath containment); `calculate` is an AST allow-list (no exec); web tools are read-only http(s) with short timeouts.
 - Phone realities: ~8 GB RAM, no local LLMs, `termux-wake-lock` on, named tunnel (stable URL) preferred; don't restart the tunnel casually.
@@ -489,5 +492,5 @@ ssh -i ~/.ssh/nova_phone_key -p 8022 u0_a318@192.168.0.6 'sed -n "/^NOVA_AUTH_PA
 curl -s https://nova.terminalflaw.xyz/api/health                              # public, 200
 curl -s https://nova.terminalflaw.xyz/openapi.json -o /dev/null -w '%{http_code}\n'  # 404
 curl -s -o /dev/null -w '%{http_code}\n' https://nova.terminalflaw.xyz/docs           # 404
-python3 -m pytest tests/ -q     # 118 passed
+python3 -m pytest tests/ -q     # 145 passed
 ```
