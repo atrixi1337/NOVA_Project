@@ -33,7 +33,7 @@ export default function ContenderPicker({ providers = {}, health, selected, setS
       return n
     })
   const defaults = () =>
-    setSelected(Object.fromEntries(rows.ready.map((r) => [keyOf(r.pid, r.default), { provider: r.pid, model: r.default }])))
+    setSelected(Object.fromEntries(rows.ready.filter((r) => !r.paid).map((r) => [keyOf(r.pid, r.default), { provider: r.pid, model: r.default }])))
   const count = Object.keys(selected).length
 
   return (
@@ -70,6 +70,7 @@ export default function ContenderPicker({ providers = {}, health, selected, setS
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ background: `hsl(${providerHue(r.pid)} 55% 58%)` }} />
                 <button className="flex-1 min-w-0 text-left" onClick={() => setOpen((o) => ({ ...o, [r.pid]: !o[r.pid] }))}>
                   <span className="text-[13px] text-text2">{cleanLabel(r.label)}</span>
+                  {r.paid && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-err/20 text-err font-semibold tracking-wide" title="Paid provider: only runs when you select it">PAID</span>}
                   <span className="ml-2 text-[11px] text-muted truncate">{r.default}</span>
                 </button>
                 {nSel > 0 && <span className="text-[11px] px-2 py-0.5 rounded-full bg-accent/20 text-accent2">{nSel}/{models.length}</span>}

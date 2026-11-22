@@ -70,6 +70,26 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/atrixi1337/NOVA_Project/
 It prompts for an Amazon Nova API key (or reuse this backup's `.env`) and sets up
 systemd + a Cloudflare quick tunnel. Adapt `nova-poc.service` if your paths differ.
 
+## Vault (upstream API keys) — read this before restoring
+Upstream provider keys are NOT in `.env` any more. They are AES-256-GCM encrypted in
+`~/.nova/vault.enc`, decryptable only with `~/.nova/master.key` (both mode 0600, both
+outside the project dir, both gitignored/never in `static/`). Provider config (non-secret)
+is `~/.nova/providers.json`.
+
+* **Backup** — `deploy/devbox-backup.sh` pulls `vault.enc` + `providers.json` with the nightly
+  DB snapshot. It deliberately does **not** pull `master.key`. Back the master key up once,
+  separately, to somewhere that is not the same place as the vault backups (password manager,
+  offline USB):
+  `ssh -p 8022 -i ~/.ssh/nova_phone_key u0_a318@<phone> 'cat ~/.nova/master.key' > /safe/place/nova-master.key; chmod 600 /safe/place/nova-master.key`
+* **Restore** — put `vault.enc` + `providers.json` in `~/.nova/`, and the master key at
+  `~/.nova/master.key` (or export `NOVA_MASTER_KEY=<contents>`), `chmod 700 ~/.nova; chmod 600 ~/.nova/*`.
+  Without the master key the ciphertext is useless: re-enter keys with `python -m vault set <id> --provider <p>`
+  (value on stdin) or the owner API `PUT /api/vault/keys/<id>`.
+* **If the vault is missing/unreadable** the app still starts and falls back to legacy env vars
+  (e.g. `INCEPTION_API_KEY`, or `NOVA_KEY_<PROVIDER_ID>` for registry providers).
+* CLI: `cd ~/NOVA_Project && .venv/bin/python -m vault list` (masked), `set`, `delete`, `status`.
+* Termux needs `pkg install python-cryptography` and the venv needs `include-system-site-packages = true`.
+
 ## Troubleshooting
 | Symptom | Fix |
 |---|---|

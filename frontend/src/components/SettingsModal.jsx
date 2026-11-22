@@ -101,7 +101,7 @@ export default function SettingsModal({
 
   const provOpts = Object.entries(providers).map(([id, p]) => ({
     value: id,
-    label: p.label + (id === defaultProvider ? ' (default)' : ''),
+    label: p.label + (p.paid ? ' · PAID' : '') + (id === defaultProvider ? ' (default)' : ''),
   }))
 
   const handleKey = (pid, val) => {

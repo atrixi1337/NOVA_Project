@@ -8,6 +8,8 @@ import os
 import tempfile
 
 os.environ["NOVA_HISTORY_DB"] = tempfile.mktemp(prefix="nova-test-", suffix=".db")
+# Never touch the real ~/.nova during tests.
+os.environ["NOVA_VAULT_DIR"] = tempfile.mkdtemp(prefix="nova-test-vault-")
 os.environ.pop("NOVA_AUTH_PASSPHRASE", None)
 os.environ.pop("NOVA_AUTH_SECRET", None)
 os.environ.setdefault("INCEPTION_API_KEY", "test-key-inception")  # passes the key check; network is faked

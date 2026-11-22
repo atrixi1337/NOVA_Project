@@ -21,7 +21,7 @@ echo "[deploy] stop any old uvicorn"
 pkill -f 'uvicorn backend:app' 2>/dev/null || true; sleep 1
 
 echo "[deploy] start uvicorn :8000"
-set -a; . ./.env 2>/dev/null || true; set +a
+. "$D/deploy/load-env.sh"; nova_load_env ./.env   # never executes .env lines
 export APP_HOST=0.0.0.0 APP_PORT=8000 NOVA_HISTORY_DB="$D/nova_history.db"
 nohup "$PY" -m uvicorn backend:app --host 0.0.0.0 --port 8000 > "$D/nova-app.log" 2>&1 &
 for i in $(seq 1 50); do curl -sf http://localhost:8000/api/health >/dev/null 2>&1 && break; sleep 2; done

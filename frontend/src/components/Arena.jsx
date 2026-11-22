@@ -106,7 +106,7 @@ export default function Arena({ providers = {}, health, malayalamMode = false, s
                   key={pid}
                   onClick={() => toggle(pid)}
                   disabled={running}
-                  title={cfg ? p.label : `${p.label} — no key on server`}
+                  title={cfg ? (p.paid ? `${p.label} — PAID, spends credit` : p.label) : `${p.label} — no key on server`}
                   className={`flex items-center gap-1.5 px-2 py-1 rounded-full border text-[11px] transition-colors disabled:opacity-60
                     ${on ? 'bg-accent text-white border-accent font-medium' : cfg ? 'bg-panel2 text-muted border-border hover:text-text' : 'bg-panel2 text-muted/40 border-border'}`}
                 >
@@ -115,6 +115,7 @@ export default function Arena({ providers = {}, health, malayalamMode = false, s
                     style={{ background: cfg ? `hsl(${providerHue(pid)} 45% 55%)` : '#3a372f' }}
                   />
                   {p.label.replace(/\s*\((free[^)]*|cloud[^)]*)\)\s*/gi, '')}
+                  {p.paid && <span className="px-1 rounded bg-err/20 text-err text-[9px] font-semibold tracking-wide">PAID</span>}
                 </button>
               )
             })}

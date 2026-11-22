@@ -37,6 +37,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import re
 import bench_suites as bs
+import vault as _vault
 
 # EVTX (Windows Event Log) is binary; parse it with python-evtx into compact text.
 try:
@@ -389,6 +390,94 @@ PROVIDERS = {
     "ifm": {"label": "IFM AI (K2 Horizon)", "base_url": IFM_BASE_URL, "default_model": IFM_DEFAULT_MODEL, "models": IFM_MODELS, "cloud": True},
     "infron": {"label": "Infron (ONE router)", "base_url": INFRON_BASE_URL, "default_model": INFRON_DEFAULT_MODEL, "models": INFRON_MODELS, "cloud": True},
 }
+for _p in PROVIDERS.values():
+    _p.setdefault("paid", False)
+
+# ---- operator provider registry (non-secret) + key vault -------------------
+# Extra providers live in ~/.nova/providers.json (outside the project dir, so a
+# redeploy never clobbers it). The file holds NO secrets: only base URL, models,
+# paid flag, rate limits and the id of the vault record that holds the key.
+# Entries for a built-in provider id only overlay metadata (paid/rpm/note/...).
+PROVIDERS_FILE = Path(os.getenv("NOVA_PROVIDERS_FILE", str(_vault.vault_dir() / "providers.json")))
+DISABLED_PROVIDERS: Dict[str, Dict[str, Any]] = {}
+_PROVIDER_META_FIELDS = ("paid", "rpm", "rate_bucket", "key_id", "note", "logs_prompts", "source", "free_note", "slow", "disabled_reason")
+
+
+_BUILTIN_PROVIDER_IDS = frozenset(PROVIDERS)
+
+
+def _load_provider_registry() -> None:
+    """(Re)load providers.json into PROVIDERS. Safe to call repeatedly:
+    registry-added providers are dropped first, so disabling one takes effect."""
+    for _pid in [p for p in PROVIDERS if p not in _BUILTIN_PROVIDER_IDS]:
+        PROVIDERS.pop(_pid, None)
+    DISABLED_PROVIDERS.clear()
+    try:
+        doc = json.loads(PROVIDERS_FILE.read_text())
+    except FileNotFoundError:
+        return
+    except Exception as e:  # noqa: BLE001
+        logger.error("providers.json unreadable (%s) - using built-in providers only", type(e).__name__)
+        return
+    for pid, spec in (doc.get("providers") or {}).items():
+        if not isinstance(spec, dict) or not re.match(r"^[a-z0-9][a-z0-9_.-]{0,40}$", pid):
+            continue
+        if spec.get("enabled") is False:
+            DISABLED_PROVIDERS[pid] = spec
+            continue
+        if pid in PROVIDERS:
+            for f in _PROVIDER_META_FIELDS:
+                if f in spec:
+                    PROVIDERS[pid][f] = spec[f]
+            if spec.get("models"):
+                PROVIDERS[pid]["models"] = list(spec["models"])
+            continue
+        models = [m for m in (spec.get("models") or []) if isinstance(m, str) and m]
+        if not spec.get("base_url") or not models:
+            continue
+        PROVIDERS[pid] = {
+            "label": spec.get("label") or pid, "base_url": str(spec["base_url"]).rstrip("/"),
+            "default_model": spec.get("default_model") or models[0], "models": models, "cloud": True,
+            "paid": bool(spec.get("paid", True)),   # unknown => paid (never auto-used)
+            **{f: spec[f] for f in _PROVIDER_META_FIELDS if f in spec and f != "paid"},
+        }
+
+
+def _is_paid(pid: str) -> bool:
+    return bool((PROVIDERS.get(pid) or {}).get("paid"))
+
+
+def _free_failover_chain() -> List[str]:
+    """NOVA_FAILOVER minus paid providers: paid ones are never auto-used."""
+    return [p for p in NOVA_FAILOVER if p in PROVIDERS and not _is_paid(p)]
+
+
+_load_provider_registry()
+if _is_paid(DEFAULT_PROVIDER) or DEFAULT_PROVIDER not in PROVIDERS:
+    logger.warning("DEFAULT_PROVIDER %r is paid/unknown - falling back to inception", DEFAULT_PROVIDER)
+    DEFAULT_PROVIDER = "inception"
+NOVA_FAILOVER = _free_failover_chain()
+
+# Per-provider upstream rate limit (documented limits, e.g. Coarena 10/min).
+# In-process sliding window; when it is full we answer 429 + Retry-After at
+# once instead of queueing or retrying (no retry storms on a free tier).
+_PROVIDER_HITS: Dict[str, List[float]] = {}
+
+
+def _provider_rate_check(pid: str) -> None:
+    prov = PROVIDERS.get(pid) or {}
+    rpm = int(prov.get("rpm") or 0)
+    if rpm <= 0:
+        return
+    bucket = prov.get("rate_bucket") or pid
+    now = time.time()
+    hits = [t for t in _PROVIDER_HITS.get(bucket, []) if now - t < 60]
+    if len(hits) >= rpm:
+        wait = max(1, int(60 - (now - hits[0])) + 1)
+        raise HTTPException(429, f"{prov.get('label', pid)}: provider limit {rpm}/min reached; retry in ~{wait}s.",
+                            headers={"Retry-After": str(wait)})
+    hits.append(now)
+    _PROVIDER_HITS[bucket] = hits
 
 # ----------------------------------------------------------------------------
 # Tool definitions (sent to the model so it knows what it can call)
@@ -1050,6 +1139,7 @@ NOVA_DAILY_TOKEN_CAP = int(os.getenv("NOVA_DAILY_TOKEN_CAP", "0"))        # 0 = 
 # terminates TLS and sets cf-connecting-ip; it is NOT trustable from x-forwarded-for
 # (spoofable), so we trust cf-connecting-ip (set by the edge) and fall back to the
 # direct peer only when there is no proxy. 0 = off.
+NOVA_GATEWAY_KEY_DEFAULT_RPM = int(os.getenv("NOVA_GATEWAY_KEY_DEFAULT_RPM", "30"))  # applied to new keys
 NOVA_GATEWAY_IP_RATE_LIMIT = int(os.getenv("NOVA_GATEWAY_IP_RATE_LIMIT", "60"))  # 0 = off
 _ACTOR_HITS: Dict[str, List[float]] = {}
 _GATEWAY_IP_HITS: Dict[str, List[float]] = {}
@@ -1221,9 +1311,19 @@ def _gateway_key_from_request(request: Request) -> Optional[Dict[str, Any]]:
 
 
 def _require_owner(request: Request) -> None:
-    """Key management is owner-only when auth is on (open on local dev)."""
-    if _auth_enabled() and getattr(request.state, "actor", "") != "owner":
-        raise HTTPException(403, "Owner token required to manage gateway keys.")
+    """Key/vault management is owner-only. With auth on, only the 'owner'
+    actor passes (a gateway sk-nova key never does: it is not an /api actor).
+    With auth OFF it is allowed only for a direct loopback caller - never for
+    anything that came through the tunnel/proxy (cf-connecting-ip /
+    x-forwarded-for present) or from another host."""
+    if _auth_enabled():
+        if getattr(request.state, "actor", "") != "owner":
+            raise HTTPException(403, "Owner token required to manage gateway keys.")
+        return
+    proxied = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for")
+    host = request.client.host if request.client else ""
+    if proxied or host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(403, "Owner auth is not configured; key management is loopback-only.")
 
 
 def _is_admin(request: Request) -> bool:
@@ -1318,7 +1418,8 @@ async def create_gateway_key(request: Request, body: GatewayKeyCreate):
     raw = "sk-nova-" + secrets.token_hex(24)
     sk = (body.scope or "").strip()  # "" => no restriction (DB default kept for legacy rows)
     dq = int(body.daily_quota_tokens or 0)
-    rl = int(body.rate_limit_per_min or 0)
+    rl = int(body.rate_limit_per_min or 0) or NOVA_GATEWAY_KEY_DEFAULT_RPM
+    rl = max(1, min(rl, 600))
     conn = _db()
     conn.execute(
         ("INSERT INTO gateway_keys (key_hash, name, key_prefix, created_at, enabled, "
@@ -1374,6 +1475,186 @@ async def revoke_gateway_key(request: Request, key_prefix: str):
     return {"ok": True, "revoked": key_prefix}
 
 
+class GatewayKeyPatch(BaseModel):
+    rate_limit_per_min: Optional[int] = None
+    daily_quota_tokens: Optional[int] = None
+    scope: Optional[str] = None
+
+
+@app.patch("/api/gateway/keys/{key_prefix}")
+async def patch_gateway_key(request: Request, key_prefix: str, body: GatewayKeyPatch):
+    """Owner-only: change a key's rate limit / daily quota / provider scope."""
+    _require_owner(request)
+    sets, vals = [], []
+    if body.rate_limit_per_min is not None:
+        sets.append("rate_limit_per_min = ?"); vals.append(max(0, min(int(body.rate_limit_per_min), 600)))
+    if body.daily_quota_tokens is not None:
+        sets.append("daily_quota_tokens = ?"); vals.append(max(0, int(body.daily_quota_tokens)))
+    if body.scope is not None:
+        sets.append("scope = ?"); vals.append(body.scope.strip())
+    if not sets:
+        raise HTTPException(400, "Nothing to change.")
+    conn = _db()
+    cur = conn.execute(f"UPDATE gateway_keys SET {', '.join(sets)} WHERE key_prefix = ?", (*vals, key_prefix))
+    conn.commit()
+    conn.close()
+    if cur.rowcount == 0:
+        raise HTTPException(404, "Key not found.")
+    return {"ok": True, "updated": key_prefix}
+
+
+# ----------------------------------------------------------------------------
+# Vault + provider registry admin (owner only). Write-only for secrets: no
+# endpoint ever returns a key; listings show provider/source/paid/timestamps
+# and the last 4 characters only.
+# ----------------------------------------------------------------------------
+class VaultKeyIn(BaseModel):
+    value: str
+    provider: str = ""
+    source: str = "admin api"
+    paid: bool = False
+    kind: str = "inference"
+    note: str = ""
+
+
+@app.get("/api/vault/status")
+async def vault_status(request: Request):
+    _require_owner(request)
+    return {"crypto": _vault._CRYPTO_OK, "records": len(_vault.VAULT.list_masked()),
+            "error": _vault.VAULT.error, "env_fallback": True}
+
+
+@app.get("/api/vault/keys")
+async def vault_list(request: Request):
+    _require_owner(request)
+    return {"keys": _vault.VAULT.list_masked()}
+
+
+@app.put("/api/vault/keys/{kid}")
+async def vault_put(request: Request, kid: str, body: VaultKeyIn):
+    _require_owner(request)
+    try:
+        action = _vault.VAULT.put(kid, body.value, body.provider, body.source, body.paid, body.kind, body.note)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, _vault.scrub(str(e)))
+    return {"ok": True, "id": kid, "action": action}
+
+
+@app.delete("/api/vault/keys/{kid}")
+async def vault_delete(request: Request, kid: str):
+    _require_owner(request)
+    if not _vault.VAULT.delete(kid):
+        raise HTTPException(404, "No such key.")
+    return {"ok": True, "deleted": kid}
+
+
+def _write_provider_registry(doc: Dict[str, Any]) -> None:
+    PROVIDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PROVIDERS_FILE.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(doc, f, indent=1)
+    os.replace(tmp, PROVIDERS_FILE)
+
+
+class ProviderSpecIn(BaseModel):
+    label: str = ""
+    base_url: str = ""
+    models: List[str] = []
+    default_model: str = ""
+    paid: bool = True
+    enabled: bool = True
+    rpm: int = 0
+    rate_bucket: str = ""
+    key_id: str = ""
+    note: str = ""
+    logs_prompts: bool = False
+    source: str = ""
+    disabled_reason: str = ""
+
+
+@app.get("/api/admin/providers")
+async def admin_providers(request: Request):
+    _require_owner(request)
+    try:
+        doc = json.loads(PROVIDERS_FILE.read_text())
+    except Exception:  # noqa: BLE001
+        doc = {}
+    out = []
+    for pid, p in PROVIDERS.items():
+        out.append({"id": pid, "label": p["label"], "base_url": p["base_url"], "models": p["models"],
+                    "paid": bool(p.get("paid")), "rpm": int(p.get("rpm") or 0), "key_id": p.get("key_id") or pid,
+                    "configured": bool(_provider_key(pid)), "enabled": True, "note": p.get("note", ""),
+                    "logs_prompts": bool(p.get("logs_prompts"))})
+    for pid, s in DISABLED_PROVIDERS.items():
+        out.append({"id": pid, "label": s.get("label", pid), "base_url": s.get("base_url", ""),
+                    "models": s.get("models", []), "paid": bool(s.get("paid", True)), "enabled": False,
+                    "disabled_reason": s.get("disabled_reason", ""), "configured": False})
+    return {"providers": out, "registry_file": PROVIDERS_FILE.name, "registry_providers": len(doc.get("providers", {}))}
+
+
+@app.put("/api/admin/providers/{pid}")
+async def admin_provider_put(request: Request, pid: str, body: ProviderSpecIn):
+    _require_owner(request)
+    if not re.match(r"^[a-z0-9][a-z0-9_.-]{0,40}$", pid):
+        raise HTTPException(400, "Bad provider id.")
+    if body.base_url and not body.base_url.startswith(("https://", "http://")):
+        raise HTTPException(400, "base_url must be http(s).")
+    try:
+        doc = json.loads(PROVIDERS_FILE.read_text())
+    except Exception:  # noqa: BLE001
+        doc = {}
+    doc.setdefault("providers", {})[pid] = body.model_dump(exclude_defaults=False)
+    _write_provider_registry(doc)
+    _load_provider_registry()
+    return {"ok": True, "id": pid, "enabled": pid in PROVIDERS}
+
+
+@app.post("/api/admin/providers/reload")
+async def admin_providers_reload(request: Request):
+    _require_owner(request)
+    _load_provider_registry()
+    return {"ok": True, "providers": len(PROVIDERS), "disabled": len(DISABLED_PROVIDERS)}
+
+
+class PingIn(BaseModel):
+    model: str = ""
+    confirm_paid: bool = False
+    mode: str = "auto"      # auto: paid -> GET /models (no tokens), free -> one tiny chat
+
+
+@app.post("/api/admin/providers/{pid}/ping")
+async def admin_provider_ping(request: Request, pid: str, body: PingIn):
+    """ONE tiny chat call from this host's network. Paid providers need an
+    explicit confirm_paid:true, so nothing paid is ever pinged by accident."""
+    _require_owner(request)
+    if pid not in PROVIDERS:
+        raise HTTPException(404, "Unknown (or disabled) provider.")
+    mode = body.mode if body.mode in ("chat", "models") else ("models" if _is_paid(pid) else "chat")
+    if mode == "chat" and _is_paid(pid) and not body.confirm_paid:
+        raise HTTPException(400, "Paid provider: pass confirm_paid:true to spend one tiny request.")
+    if not _provider_key(pid):
+        return {"id": pid, "status": "error", "note": "no key configured"}
+    if mode == "models":
+        # zero-cost key/route check: GET {base}/models, one attempt, no retries
+        t0 = time.time()
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as c:
+                r = await c.get(f"{PROVIDERS[pid]['base_url']}/models", headers=nova_headers(_provider_key(pid), pid))
+            ok = r.status_code == 200
+            return {"id": pid, "mode": "models", "status": "ok" if ok else "error", "http": r.status_code,
+                    "ms": int((time.time() - t0) * 1000),
+                    "note": "" if ok else _vault.scrub(r.text[:160])}
+        except httpx.HTTPError as e:
+            return {"id": pid, "mode": "models", "status": "error", "ms": int((time.time() - t0) * 1000),
+                    "note": _vault.scrub(f"network error: {type(e).__name__}")}
+    model = _resolve_model(pid, body.model or "")
+    res = await _sanity_chat(pid, model)
+    res["id"] = pid
+    res["note"] = _vault.scrub(res.get("note", ""))
+    return res
+
+
 class V1ChatCompletion(BaseModel):
     """OpenAI-compatible chat completion request (unknown extras ignored)."""
     model: str = ""
@@ -1394,8 +1675,10 @@ async def v1_models(request: Request):
     data = []
     for pid, p in PROVIDERS.items():
         for m in p["models"]:
-            data.append({"id": f"{pid}/{m}", "object": "model", "owned_by": f"nova:{pid}"})
-        data.append({"id": f"{pid}/auto", "object": "model", "owned_by": f"nova:{pid}"})
+            data.append({"id": f"{pid}/{m}", "object": "model", "owned_by": f"nova:{pid}",
+                         "paid": bool(p.get("paid")), "rpm": int(p.get("rpm") or 0)})
+        data.append({"id": f"{pid}/auto", "object": "model", "owned_by": f"nova:{pid}",
+                     "paid": bool(p.get("paid")), "rpm": int(p.get("rpm") or 0)})
     return {"object": "list", "data": data}
 
 
@@ -1404,6 +1687,12 @@ async def _gateway_stream(provider: str, model: str, requested: str, messages: L
     """Relay the provider's OpenAI-format SSE stream to the client, tapping
     usage from the final chunk for the ledger."""
     prov = PROVIDERS[provider]
+    try:
+        _provider_rate_check(provider)
+    except HTTPException as e:
+        yield "data: " + json.dumps({"error": {"message": e.detail, "type": "gateway_rate_limited", "code": 429}}) + "\n\n"
+        yield "data: [DONE]\n\n"
+        return
     payload: Dict[str, Any] = {"model": model, "messages": messages, "stream": True}
     payload.update({k: v for k, v in extra.items() if v is not None})
     usage = None
@@ -1416,7 +1705,7 @@ async def _gateway_stream(provider: str, model: str, requested: str, messages: L
             ) as resp:
                 if resp.status_code != 200:
                     body = (await resp.aread()).decode("utf-8", "replace")
-                    err = json.dumps({"error": {"message": body[:300], "type": "gateway_upstream_error", "code": resp.status_code}})
+                    err = json.dumps({"error": {"message": _vault.scrub(body)[:300], "type": "gateway_upstream_error", "code": resp.status_code}})
                     yield f"data: {err}\n\n"
                     yield "data: [DONE]\n\n"
                     return
@@ -1436,7 +1725,7 @@ async def _gateway_stream(provider: str, model: str, requested: str, messages: L
                     chunk["model"] = requested
                     yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
     except httpx.HTTPError as e:
-        err = json.dumps({"error": {"message": f"upstream error: {e}", "type": "gateway_error"}})
+        err = json.dumps({"error": {"message": _vault.scrub(f"upstream error: {e}"), "type": "gateway_error"}})
         yield f"data: {err}\n\n"
     db_record_usage(provider, model, usage, actor)
     yield "data: [DONE]\n\n"
@@ -1521,6 +1810,7 @@ async def call_llm(
     that support extended reasoning.
     """
     prov = PROVIDERS.get(provider, PROVIDERS["nova"])
+    _provider_rate_check(provider)
     # Cohere's native v2 chat API has a different endpoint + response shape,
     # so it gets its own call path. Everything else is OpenAI-compatible.
     if provider == "cohere":
@@ -1544,14 +1834,14 @@ async def call_llm(
     # K2 Horizon exposes reasoning via a non-standard param: chat_template_kwargs
     # .reasoning_effort (low/medium/high), not the OpenAI field. IFM recommends
     # "high" for production; honour an explicit effort, else default K2 to high.
-    if provider == "ifm" and "K2" in model:
+    if provider in ("ifm", "ifm-lab") and "K2" in model:
         payload["chat_template_kwargs"] = {"reasoning_effort": reasoning_effort or "high"}
 
     last_err: Optional[str] = None
     # Reasoning models can take much longer; give them a generous timeout so a
     # deep analysis doesn't get cut off mid-think. NVIDIA NIM vision models
     # (90B+) can also be slow to first token on a cold request.
-    timeout = 180.0 if (reasoning_effort or provider in ("nvidia", "ifm")) else 60.0
+    timeout = 180.0 if (reasoning_effort or provider in ("nvidia", "ifm") or prov.get("slow")) else 60.0
     async with httpx.AsyncClient(timeout=timeout) as client:
         for attempt in range(2):  # one retry for transient gateway 5xx
             try:
@@ -1589,7 +1879,7 @@ async def call_llm(
             # intermittently 400 "missing a thinking field" under rapid calls
             # even when the trace was backfilled; retry that once (the payload
             # already carries the thinking field) — other 4xx are fatal.
-            if resp.status_code == 400 and provider == "ifm" and "missing a thinking field" in (resp.text or ""):
+            if resp.status_code == 400 and provider in ("ifm", "ifm-lab") and "missing a thinking field" in (resp.text or ""):
                 last_err = f"{provider} 400 missing-thinking-field — retrying once"
                 logger.warning("%s (attempt %d)", last_err, attempt)
                 continue
@@ -1646,7 +1936,12 @@ async def call_llm_failover(
 
     Returns (parsed_response, provider_actually_used).
     """
-    chain = [provider] + [p for p in NOVA_FAILOVER if p != provider and p in PROVIDERS]
+    # Paid providers are never auto-used: a paid request gets no failover, and
+    # a free request never falls over into a paid provider.
+    if _is_paid(provider):
+        chain = [provider]
+    else:
+        chain = [provider] + [p for p in NOVA_FAILOVER if p != provider and p in PROVIDERS and not _is_paid(p)]
     if not api_key:
         # UI-supplied key: only meaningful for the requested provider.
         chain = [provider]
@@ -1787,8 +2082,8 @@ def _clean_error(resp: httpx.Response, provider: str = "nova") -> str:
     msg = map_.get(resp.status_code, f"{name} API error ({resp.status_code}).")
     snippet = resp.text.strip()
     if snippet and not snippet.lower().startswith("<!doctype") and "<html" not in snippet.lower():
-        msg += f" {snippet[:200]}"
-    return msg
+        msg += f" {_vault.scrub(snippet)[:200]}"
+    return _vault.scrub(msg)
 
 
 @app.get("/api/models")
@@ -1796,7 +2091,8 @@ async def get_models():
     # Expose both providers and their model lists so the UI can switch.
     return {
         "providers": {
-            pid: {"label": p["label"], "models": p["models"], "default": p["default_model"]}
+            pid: {"label": p["label"], "models": p["models"], "default": p["default_model"],
+                  "paid": bool(p.get("paid")), "rpm": int(p.get("rpm") or 0)}
             for pid, p in PROVIDERS.items()
         },
         "default_provider": DEFAULT_PROVIDER,
@@ -1812,6 +2108,7 @@ async def health(request: Request):
             pid: {
                 "label": p["label"],
                 "configured": bool(_provider_key(pid)),
+                "paid": bool(p.get("paid")),
                 "base_url": p["base_url"],
             }
             for pid, p in PROVIDERS.items()
@@ -1948,8 +2245,8 @@ async def host():
     return _host_stats()
 
 
-def _provider_key(provider: str) -> str:
-    """Return the server-side key for a provider (UI override handled upstream)."""
+def _env_provider_key(provider: str) -> str:
+    """Legacy env-var fallback (also used when the vault is missing/unreadable)."""
     if provider == "cohere":
         return COHERE_API_KEY
     if provider == "openrouter":
@@ -1974,7 +2271,21 @@ def _provider_key(provider: str) -> str:
         return NVIM_API_KEY
     if provider == "gmi":
         return GMI_API_KEY
-    return NOVA_API_KEY
+    if provider == "nova":
+        return NOVA_API_KEY
+    # registry providers: NOVA_KEY_<ID> (id upper-cased, - and . -> _)
+    return os.getenv("NOVA_KEY_" + re.sub(r"[^A-Z0-9]", "_", provider.upper()), "")
+
+
+def _provider_key(provider: str) -> str:
+    """Server-side key for a provider: vault first (AES-GCM, memory only),
+    then the legacy env var. Never logged, never returned by any endpoint."""
+    prov = PROVIDERS.get(provider) or {}
+    try:
+        v = _vault.VAULT.get(prov.get("key_id") or provider)
+    except Exception:  # noqa: BLE001 - a broken vault must degrade, not crash
+        v = None
+    return v or _env_provider_key(provider)
 
 
 def _resolve_model(provider: str, model: str) -> str:
@@ -2207,6 +2518,10 @@ async def lifespan(_app: FastAPI):
     client or a `pkill` restart doesn't leave an orphan loop running.
     """
     global _sched_task
+    _vault.install_log_scrubber()
+    _vault.scrub_extra([COHERE_API_KEY, OPENROUTER_API_KEY, REQUESTY_API_KEY, CLOUDFLARE_API_TOKEN,
+                        MISTRAL_API_KEY, INCEPTION_API_KEY, AGNES_API_KEY, IFM_API_KEY, INFRON_API_KEY,
+                        UPSTAGE_API_KEY, NVIM_API_KEY, GMI_API_KEY, NOVA_API_KEY])
     _sched_task = asyncio.create_task(_scheduler_loop())
     try:
         yield
@@ -3624,7 +3939,7 @@ async def chat_stream(request: Request, req: ChatRequest):
                 payload: Dict[str, Any] = {"model": model, "messages": messages, "stream": True}
                 if eff and provider == "upstage":
                     payload["reasoning_effort"] = eff
-                if provider == "ifm" and "K2" in model:
+                if provider in ("ifm", "ifm-lab") and "K2" in model:
                     payload["chat_template_kwargs"] = {"reasoning_effort": eff or "high"}
                 timeout = 180.0 if (eff or provider in ("nvidia", "ifm")) else 90.0
                 async with httpx.AsyncClient(timeout=timeout) as client:
@@ -4035,7 +4350,8 @@ def _bench_record(label: str, prompt: str, provider: str, model: str, status: st
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (label, prompt[:500], provider, model, status, latency_ms,
          (usage or {}).get("prompt_tokens"), (usage or {}).get("completion_tokens"),
-         (usage or {}).get("total_tokens"), cost, error, excerpt[:800], actor, time.time()),
+         (usage or {}).get("total_tokens"), cost, _vault.scrub(error) if error else error,
+         _vault.scrub(excerpt)[:800], actor, time.time()),
     )
     conn.commit()
     conn.close()
@@ -4059,7 +4375,7 @@ async def bench_run(request: Request, body: BenchRun):
         if not targets:
             raise HTTPException(400, "No known provider with a configured API key.")
     else:
-        targets = [pid for pid in PROVIDERS if _provider_key(pid)]
+        targets = [pid for pid in PROVIDERS if _provider_key(pid) and not _is_paid(pid)]
         if not targets:
             raise HTTPException(400, "No providers with a configured API key.")
     if len(targets) * len(suite) > 60:
@@ -4225,7 +4541,7 @@ def _bench_providers_models() -> Dict[str, List[str]]:
 @app.get("/api/bench/suites")
 async def bench_suites_list(request: Request):
     _check_actor_limits(request)
-    configured = {pid for pid in PROVIDERS if _provider_key(pid)}
+    configured = {pid for pid in PROVIDERS if _provider_key(pid) and not _is_paid(pid)}
     return {
         "suites": [bs.suite_public(s) for s in bs.SUITES.values()],
         "judge_suggestions": bs.suggest_judges(_bench_providers_models(), configured),
@@ -4604,7 +4920,7 @@ async def _sanity_chat(pid: str, model: str) -> Dict[str, Any]:
 
 
 async def _sanity_run(job: Dict[str, Any], req: SanityRequest) -> None:
-    pids = [p for p in (req.providers or list(PROVIDERS)) if p in PROVIDERS]
+    pids = [p for p in (req.providers or [x for x in PROVIDERS if not _is_paid(x)]) if p in PROVIDERS]
     gsem = asyncio.Semaphore(4)
 
     async def one(pid: str) -> None:
@@ -4642,7 +4958,7 @@ async def _sanity_run(job: Dict[str, Any], req: SanityRequest) -> None:
 @app.post("/api/providers/sanity")
 async def providers_sanity_start(request: Request, body: SanityRequest):
     _check_actor_limits(request)
-    pids = [p for p in (body.providers or list(PROVIDERS)) if p in PROVIDERS]
+    pids = [p for p in (body.providers or [x for x in PROVIDERS if not _is_paid(x)]) if p in PROVIDERS]
     if not pids:
         raise HTTPException(400, "No known providers selected.")
     jid = uuid.uuid4().hex[:12]

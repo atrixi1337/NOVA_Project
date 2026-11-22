@@ -269,7 +269,7 @@ export default function BenchArena({ providers = {}, health, malayalamMode, secu
                   className="w-full bg-bg border border-border rounded-full px-4 py-2 text-[12.5px] outline-none focus:border-accent">
                   <option value="">No judge — deterministic checks only</option>
                   {configured.map(([pid, p]) => (
-                    <optgroup key={pid} label={cleanLabel(p.label)}>
+                    <optgroup key={pid} label={cleanLabel(p.label) + (p.paid ? ' · PAID' : '')}>
                       {(p.models?.length ? p.models : [p.default]).map((m) => <option key={m} value={keyOf(pid, m)}>{m}</option>)}
                     </optgroup>
                   ))}

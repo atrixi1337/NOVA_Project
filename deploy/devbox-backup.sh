@@ -8,12 +8,16 @@
 #   deploy/devbox-backup.sh --loop     # stay running; back up when >22h since last
 #
 # Cron line (preferred): see the schedule printed at the end of a run.
-# NOTE: the backup folder contains the phone's SECRET .env — keep it private.
+# NOTE: the backup folder contains the phone's .env (runtime vars + auth passphrase;
+# upstream API keys now live in the encrypted vault, not here) — keep it private.
+# The vault CIPHERTEXT (~/.nova/vault.enc) is pulled alongside; the MASTER KEY
+# (~/.nova/master.key) is deliberately NEVER pulled here. Back it up separately
+# (see README_RESTORE.md "Vault"), so no single archive can decrypt the keys.
 
 set -uo pipefail
 
 PHONE_USER="u0_a318"
-PHONE_HOST="192.168.0.6"
+PHONE_HOST="${PHONE_HOST:-192.168.10.112}"
 PHONE_PORT="8022"
 KEY="$HOME/.ssh/nova_phone_key"
 KH="$HOME/.ssh/nova_phone_known_hosts"
@@ -46,9 +50,13 @@ do_backup() {
     echo "[$(date '+%F %T')] ERROR: scp .env failed"; return 1
   fi
   "${SSH_CMD[@]}" 'rm -f "$HOME/nova_db_snapshot.db"'
+  # vault CIPHERTEXT + non-secret provider registry. NEVER master.key.
+  for f in vault.enc providers.json; do
+    "${SCP_CMD[@]}" "$PHONE_USER@$PHONE_HOST:.nova/$f" "$dir/$f" 2>/dev/null || echo "[$(date '+%F %T')] note: no ~/.nova/$f on the phone yet"
+  done
 
   chmod 700 "$dir"
-  chmod 600 "$dir/nova_history.db" "$dir/.env"
+  chmod 600 "$dir"/nova_history.db "$dir"/.env "$dir"/vault.enc "$dir"/providers.json 2>/dev/null
   date +%s > "$STAMP_FILE"
 
   # rotate old folders

@@ -55,10 +55,8 @@ log "watchdog started (pid $$, interval ${CHECK_INTERVAL}s, threshold ${FAIL_THR
 
 start_uvicorn() (
   cd "$APP_DIR" || return 1
-  set -a
   # shellcheck disable=SC1091
-  . ./.env 2>/dev/null
-  set +a
+  . "$APP_DIR/deploy/load-env.sh"; nova_load_env ./.env   # never executes .env lines
   export APP_HOST=0.0.0.0 APP_PORT=8000
   export NOVA_HISTORY_DB="$APP_DIR/nova_history.db"
   nohup "$APP_DIR/.venv/bin/python" -m uvicorn backend:app \

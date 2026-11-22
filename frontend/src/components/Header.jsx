@@ -144,7 +144,7 @@ export default function Header({ onSettings, onMenu, title = '', providerLabel, 
               title="Switch provider" aria-label="Switch provider"
               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer">
               {Object.entries(providers).map(([pid, p]) => (
-                <option key={pid} value={pid} className="bg-panel text-text">{p.label}</option>
+                <option key={pid} value={pid} className="bg-panel text-text">{p.label}{p.paid ? ' · PAID' : ''}</option>
               ))}
             </select>
           </label>

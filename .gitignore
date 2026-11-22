@@ -27,3 +27,12 @@ frontend/.vite/
 # runtime logs + local agent scratch
 *.log
 .commandcode/
+
+# vault + key material must never be committed (they live in ~/.nova, outside the repo, but belt and braces)
+.nova/
+vault.enc
+master.key
+providers.json
+*.key
+.env.*
+!.env.example
