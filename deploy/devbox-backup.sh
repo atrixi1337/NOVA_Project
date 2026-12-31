@@ -17,25 +17,53 @@
 set -uo pipefail
 
 PHONE_USER="u0_a318"
-PHONE_HOST="${PHONE_HOST:-192.168.10.112}"
+PHONE_HOST="${PHONE_HOST:-192.168.0.12}"   # DHCP: changes when the phone moves network
 PHONE_PORT="8022"
 KEY="$HOME/.ssh/nova_phone_key"
 KH="$HOME/.ssh/nova_phone_known_hosts"
 BACKUP_ROOT="$HOME/NOVA_Project_backups"
-KEEP_DAYS=14
+# Host key is looked up under this recorded name whatever IP the phone has, so a
+# different device answering on PHONE_HOST is refused instead of trusted as new.
+HOST_ALIAS="[192.168.10.112]:8022"
+KEEP_DAYS=14       # number of COMPLETE backups to keep
 MIN_GAP_HOURS=22   # loop mode: minimum hours between backups
 
-SSH_OPTS=(-i "$KEY" -p "$PHONE_PORT" -o "UserKnownHostsFile=$KH" -o "StrictHostKeyChecking=accept-new" -o "ConnectTimeout=15")
+SSH_OPTS=(-i "$KEY" -p "$PHONE_PORT" -o "UserKnownHostsFile=$KH" -o "HostKeyAlias=$HOST_ALIAS" -o "StrictHostKeyChecking=yes" -o "ConnectTimeout=15")
 SSH_CMD=(ssh "${SSH_OPTS[@]}" "$PHONE_USER@$PHONE_HOST")
-SCP_CMD=(scp -P "$PHONE_PORT" -i "$KEY" -o "UserKnownHostsFile=$KH" -o "StrictHostKeyChecking=accept-new")
+SCP_CMD=(scp -P "$PHONE_PORT" -i "$KEY" -o "UserKnownHostsFile=$KH" -o "HostKeyAlias=$HOST_ALIAS" -o "StrictHostKeyChecking=yes")
 
 STAMP_FILE="$BACKUP_ROOT/.last-backup"
 
+# A backup counts only if both essential files are there and non-empty.
+is_complete() { [ -s "$1/nova_history.db" ] && [ -s "$1/.env" ]; }
+
+# Keep the newest KEEP_DAYS complete backups. Empty/incomplete folders never
+# count toward that number and are never deleted here.
+prune_backups() {
+  local d
+  for d in "$BACKUP_ROOT"/2*/; do
+    d="${d%/}"
+    is_complete "$d" && printf '%s\n' "$d"
+  done | sort | head -n -"$KEEP_DAYS" | while read -r old; do
+    rm -rf "$old"
+    echo "[$(date '+%F %T')] pruned $old"
+  done
+}
+
+# Pull into a hidden staging folder; the dated folder only appears on success.
 do_backup() {
-  local date dir
+  local stage rc
+  stage="$(mktemp -d "$BACKUP_ROOT/.partial-XXXXXX")" || return 1
+  pull_backup "$stage"; rc=$?
+  rm -rf "$stage"
+  return "$rc"
+}
+
+pull_backup() {
+  local date dir final
   date="$(date +%F)"
-  dir="$BACKUP_ROOT/$date"
-  mkdir -p "$dir"
+  final="$BACKUP_ROOT/$date"
+  dir="$1"
 
   echo "[$(date '+%F %T')] snapshotting DB on the phone..."
   if ! "${SSH_CMD[@]}" 'python "$HOME/NOVA_Project/deploy/phone-snapshot-db.py"'; then
@@ -55,15 +83,19 @@ do_backup() {
     "${SCP_CMD[@]}" "$PHONE_USER@$PHONE_HOST:.nova/$f" "$dir/$f" 2>/dev/null || echo "[$(date '+%F %T')] note: no ~/.nova/$f on the phone yet"
   done
 
-  chmod 700 "$dir"
+  if ! is_complete "$dir"; then
+    echo "[$(date '+%F %T')] ERROR: pulled files are empty"; return 1
+  fi
   chmod 600 "$dir"/nova_history.db "$dir"/.env "$dir"/vault.enc "$dir"/providers.json 2>/dev/null
+  mkdir -p "$final" && chmod 700 "$final" && mv -f "$dir"/nova_history.db "$dir"/.env "$final"/ || {
+    echo "[$(date '+%F %T')] ERROR: could not store backup in $final"; return 1; }
+  for f in vault.enc providers.json; do
+    [ -f "$dir/$f" ] && mv -f "$dir/$f" "$final"/
+  done
+  dir="$final"
   date +%s > "$STAMP_FILE"
 
-  # rotate old folders
-  ls -1d "$BACKUP_ROOT"/2* 2>/dev/null | sort | head -n -"$KEEP_DAYS" | while read -r old; do
-    rm -rf "$old"
-    echo "[$(date '+%F %T')] pruned $old"
-  done
+  prune_backups
 
   echo "[$(date '+%F %T')] backup complete: $dir ($(du -sh "$dir" | cut -f1))"
   echo "cron suggestion: 15 4 * * * $PWD/deploy/devbox-backup.sh >> $BACKUP_ROOT/backup.log 2>&1"
